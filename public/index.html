@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Linear Solver</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <link rel="icon" href="favicon.ico" type="image/x-icon">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="page">
+    <header class="hero">
+      <div>
+        <p class="eyebrow">Programacion lineal asistida</p>
+        <h1>Linear Solver</h1>
+        <p class="lede">Describe tu problema y obtendras la funcion objetivo, restricciones y coordenadas trazadas.</p>
+      </div>
+      <div class="pill">Modelo: Gemini</div>
+    </header>
+
+    <div class="grid">
+      <form id="linearForm" class="card form-card">
+        <div class="form-header">
+          <div>
+            <div class="form-title">Problema</div>
+            <p class="muted">Pega texto libre; el backend lo estructura.</p>
+          </div>
+          <div class="badge">POST /solve-linear</div>
+        </div>
+        <div class="samples">
+          <button type="button" class="sample-btn" data-problem="Max Z = 3x + 2y sujeto a x + y <= 4, x <= 2, y <= 3, x,y >= 0">Ejemplo: max</button>
+          <button type="button" class="sample-btn" data-problem="Min Z = 5x + 4y sujeto a 6x + 4y >= 24; x + 2y >= 6; x,y >= 0">Ejemplo: min</button>
+        </div>
+        <label for="problem" class="sr-only">Problema</label>
+        <textarea id="problem" name="problem" placeholder="Ej: Max Z = 3x + 2y sujeto a x + y <= 4, x <= 2, y <= 3, x,y >= 0"></textarea>
+        <div class="actions">
+          <button id="submitBtn" type="submit">Resolver</button>
+          <button type="button" class="ghost" id="clearBtn">Limpiar</button>
+        </div>
+        <p class="hint">Tip: incluye sentido (max/min), restricciones y limites no negativos.</p>
+        <div id="status" class="status">Esperando entrada.</div>
+      </form>
+
+      <div class="card summary-card">
+        <div class="section-title">Resumen estructurado</div>
+        <dl class="summary">
+          <div class="row">
+            <dt>Objetivo</dt>
+            <dd id="objective">-</dd>
+          </div>
+          <div class="row">
+            <dt>Restricciones</dt>
+            <dd>
+              <ul id="restrictionsList">
+                <li class="muted">-</li>
+              </ul>
+            </dd>
+          </div>
+          <div class="row">
+            <dt>Coordenadas</dt>
+            <dd id="coordsInfo">-</dd>
+          </div>
+        </dl>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <div class="section-title">Respuesta cruda del modelo</div>
+        <pre id="raw-result">Esperando el problema...</pre>
+      </div>
+    </div>
+
+    <div class="card chart-card">
+      <div class="section-title">Grafico</div>
+      <canvas id="linearChart"></canvas>
+    </div>
+
+    <div class="card answer-card">
+      <div class="section-title">Respuesta en lenguaje natural</div>
+      <p id="nl-answer" class="nl-answer">Esperando el problema...</p>
+    </div>
+  </div>
+
+  <script>
+    let myChart;
+
+    const rawResult = document.getElementById("raw-result");
+    const nlAnswer = document.getElementById("nl-answer");
+    const statusEl = document.getElementById("status");
+    const objectiveEl = document.getElementById("objective");
+    const restrictionsList = document.getElementById("restrictionsList");
+    const coordsInfo = document.getElementById("coordsInfo");
+    const chartCanvas = document.getElementById("linearChart");
+    const form = document.getElementById("linearForm");
+    const clearBtn = document.getElementById("clearBtn");
+    const submitBtn = document.getElementById("submitBtn");
+    const sampleBtns = Array.from(document.querySelectorAll(".sample-btn"));
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const problem = document.getElementById("problem").value.trim();
+
+      if (!problem) {
+        setStatus("Agrega un problema para resolver.", "error");
+        return;
+      }
+
+      setLoading(true);
+      setStatus("Resolviendo...", "info");
+      rawResult.textContent = "Esperando respuesta del modelo...";
+      nlAnswer.textContent = "Esperando respuesta del modelo...";
+      resetStructured();
+      hideChart();
+
+      try {
+        const response = await fetch("/solve-linear", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ problem })
+        });
+
+        let data;
+        try {
+          data = await response.json();
+        } catch (err) {
+          // body vacio o no json
+          data = null;
+        }
+
+        if (!response.ok) {
+          const detail = data?.error ? `: ${data.error}` : "";
+          throw new Error(`Error HTTP ${response.status}${detail}`);
+        }
+
+        rawResult.textContent = data.raw || "Sin contenido en la respuesta.";
+        nlAnswer.textContent = data.nl || data.raw || "Sin contenido en la respuesta.";
+        setStatus("Listo.", "ok");
+        renderStructured(data.structured);
+
+        if (data.structured && data.structured.coordenadas && data.structured.coordenadas.length > 0) {
+          drawChart(data.structured.coordenadas);
+        } else {
+          hideChart();
+        }
+      } catch (err) {
+        console.error("Error al conectar con el servidor:", err);
+        setStatus("Error al conectar con el servidor.", "error");
+        rawResult.textContent = data?.error
+          ? `Error del servidor: ${data.error}`
+          : "Error al conectar con el servidor o la respuesta no es valida.";
+        nlAnswer.textContent = rawResult.textContent;
+        hideChart();
+        resetStructured();
+      } finally {
+        setLoading(false);
+      }
+    });
+
+    clearBtn.addEventListener("click", () => {
+      document.getElementById("problem").value = "";
+      rawResult.textContent = "Esperando el problema...";
+      nlAnswer.textContent = "Esperando el problema...";
+      setStatus("Esperando entrada.", "info");
+      resetStructured();
+      hideChart();
+    });
+
+    sampleBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const value = btn.getAttribute("data-problem") || "";
+        document.getElementById("problem").value = value;
+        setStatus("Listo para enviar.", "info");
+      });
+    });
+
+    function resetStructured() {
+      objectiveEl.textContent = "-";
+      coordsInfo.textContent = "-";
+      restrictionsList.innerHTML = '<li class="muted">-</li>';
+    }
+
+    function renderStructured(structured) {
+      if (!structured) {
+        resetStructured();
+        return;
+      }
+      objectiveEl.textContent = structured.objective || "Sin objetivo detectado.";
+
+      const restricciones = Array.isArray(structured.restricciones) ? structured.restricciones : [];
+      if (restricciones.length === 0) {
+        restrictionsList.innerHTML = '<li class="muted">Sin restricciones detectadas.</li>';
+      } else {
+        restrictionsList.innerHTML = "";
+        restricciones.forEach((r) => {
+          const li = document.createElement("li");
+          li.textContent = r;
+          restrictionsList.appendChild(li);
+        });
+      }
+
+      const coords = Array.isArray(structured.coordenadas) ? structured.coordenadas : [];
+      coordsInfo.textContent = coords.length > 0 ? `${coords.length} rectas` : "Sin coordenadas.";
+    }
+
+    function setStatus(message, kind) {
+      statusEl.textContent = message;
+      statusEl.classList.remove("ok", "error", "info");
+      if (kind === "ok") statusEl.classList.add("ok");
+      if (kind === "error") statusEl.classList.add("error");
+      if (kind === "info") statusEl.classList.add("info");
+    }
+
+    function setLoading(isLoading) {
+      submitBtn.disabled = isLoading;
+      clearBtn.disabled = isLoading;
+      if (isLoading) {
+        submitBtn.classList.add("loading");
+        submitBtn.textContent = "Resolviendo...";
+      } else {
+        submitBtn.classList.remove("loading");
+        submitBtn.textContent = "Resolver";
+      }
+    }
+
+    function hideChart() {
+      chartCanvas.style.display = "none";
+      if (myChart) {
+        myChart.destroy();
+        myChart = null;
+      }
+    }
+
+    function drawChart(coordenadas) {
+      if (myChart) {
+        myChart.destroy();
+      }
+
+      const ctx = chartCanvas.getContext("2d");
+      chartCanvas.style.display = "block";
+
+      const datasets = coordenadas.map((linea, index) => ({
+        label: `Recta ${index + 1}`,
+        data: linea.map((coord) => ({ x: coord[0], y: coord[1] })),
+        borderColor: `hsl(${index * 60}, 70%, 50%)`,
+        borderWidth: 2,
+        fill: false,
+        tension: 0.1
+      }));
+
+      myChart = new Chart(ctx, {
+        type: "line",
+        data: { datasets },
+        options: {
+          plugins: {
+            legend: {
+              display: true,
+              labels: { usePointStyle: true }
+            }
+          },
+          scales: {
+            x: {
+              type: "linear",
+              position: "bottom",
+              title: { display: true, text: "Eje X" },
+              grid: { color: "rgba(0,0,0,0.05)" }
+            },
+            y: {
+              title: { display: true, text: "Eje Y" },
+              grid: { color: "rgba(0,0,0,0.05)" }
+            }
+          }
+        }
+      });
+    }
+
+    setStatus("Esperando entrada.", "info");
+  </script>
+</body>
+</html>
